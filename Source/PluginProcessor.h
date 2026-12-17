@@ -1,84 +1,54 @@
-#pragma once
-#include <juce_audio_processors/juce_audio_processors.h>
-#include <juce_dsp/juce_dsp.h>
+cmake_minimum_required(VERSION 3.22)
+project(RDZA_Trap VERSION 2.0.0 LANGUAGES CXX)
 
-struct RDZABasicSound : public juce::SynthesiserSound
-{
-    bool appliesToNote(int) override { return true; }
-    bool appliesToChannel(int) override { return true; }
-};
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-class RDZABasicVoice : public juce::SynthesiserVoice
-{
-public:
-    RDZABasicVoice(std::atomic<float>* cutoffParam, std::atomic<float>* resParam, std::atomic<float>* driveParam, std::atomic<float>* gainParam);
+add_subdirectory(JUCE)
 
-    bool canPlaySound(juce::SynthesiserSound* sound) override;
-    void prepare(double sampleRate, int samplesPerBlock);
+juce_add_plugin(RDZA_Trap
+    COMPANY_NAME "RDZA Audio"
+    IS_SYNTH TRUE
+    NEEDS_MIDI_INPUT TRUE
+    NEEDS_MIDI_OUTPUT FALSE
+    IS_MIDI_EFFECT FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS TRUE
+    COPY_PLUGIN_AFTER_BUILD FALSE
+    PLUGIN_MANUFACTURER_CODE Rdza
+    PLUGIN_CODE Rdzs
+    FORMATS VST3 Standalone
+    PRODUCT_NAME "Rdza Synth"
+)
 
-    void startNote(int midiNoteNumber, float velocity, juce::SynthesiserSound*, int currentPitchWheelPosition) override;
-    void stopNote(float velocity, bool allowTailOff) override;
-    void pitchWheelMoved(int newPitchWheelValue) override;
-    void controllerMoved(int, int) override {}
+juce_add_binary_data(RDZA_Assets
+    SOURCES
+        background_v2.png
+)
 
-    void renderNextBlock(juce::AudioBuffer<float>& outputBuffer, int startSample, int numSamples) override;
+if(MSVC)
+    target_compile_options(RDZA_Trap PRIVATE /W4 /fp:precise)
+endif()
 
-private:
-    std::atomic<float>* cutoffPtr = nullptr;
-    std::atomic<float>* resPtr = nullptr;
-    std::atomic<float>* drivePtr = nullptr;
-    std::atomic<float>* gainPtr = nullptr;
+target_sources(RDZA_Trap
+    PRIVATE
+        Source/PluginProcessor.cpp
+        Source/PluginEditor.cpp
+)
 
-    double currentSampleRate = 44100.0;
-    float currentNoteHz = 440.0f;
-    float pitchBendSemis = 0.0f;
-    float phase = 0.0f;
-    float noteVelocity = 0.0f;
+target_compile_definitions(RDZA_Trap
+    PUBLIC
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_VST3_CAN_REPLACE_VST2=0
+        JUCE_DISPLAY_SPLASH_SCREEN=0
+)
 
-    juce::ADSR ampEnv;
-    juce::ADSR::Parameters envParams { 0.005f, 0.25f, 0.75f, 0.3f };
-
-    juce::dsp::StateVariableTPTFilter<float> filter;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> cutoffSmoothed;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> gainSmoothed;
-
-    juce::AudioBuffer<float> voiceBuffer;
-};
-
-class RDZAAudioProcessor : public juce::AudioProcessor
-{
-public:
-    RDZAAudioProcessor();
-    ~RDZAAudioProcessor() override = default;
-
-    void prepareToPlay(double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override;
-    bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
-    void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
-
-    juce::AudioProcessorEditor* createEditor() override;
-    bool hasEditor() const override { return true; }
-
-    const juce::String getName() const override { return "Rdza Trap"; }
-    bool acceptsMidi() const override { return true; }
-    bool producesMidi() const override { return false; }
-    bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.5; }
-
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram(int) override {}
-    const juce::String getProgramName(int) override { return "Init"; }
-    void changeProgramName(int, const juce::String&) override {}
-
-    void getStateInformation(juce::MemoryBlock& destData) override;
-    void setStateInformation(const void* data, int sizeInBytes) override;
-
-    juce::AudioProcessorValueTreeState apvts;
-
-private:
-    static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
-    juce::Synthesiser synth;
-
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(RDZAAudioProcessor)
-};
+target_link_libraries(RDZA_Trap
+    PRIVATE
+        RDZA_Assets
+        juce::juce_audio_utils
+        juce::juce_dsp
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags
+)
