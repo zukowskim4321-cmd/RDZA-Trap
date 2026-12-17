@@ -3,8 +3,10 @@
 #include <cmath>
 #include <algorithm>
 
-RDZASynthVoice::RDZASynthVoice(juce::AudioProcessorValueTreeState& state)
-    : apvts(state)
+RDZASynthVoice::RDZASynthVoice(juce::AudioProcessorValueTreeState& state,
+                               const juce::AudioBuffer<float>& sampleBuf,
+                               const juce::SpinLock& sampleLock)
+    : apvts(state), sharedSampleBuffer(sampleBuf), sharedSampleLock(sampleLock)
 {
 }
 
@@ -22,8 +24,6 @@ void RDZASynthVoice::prepare(double sampleRate, int samplesPerBlock)
     juce::dsp::ProcessSpec spec { sampleRate, static_cast<juce::uint32>(samplesPerBlock), 1 };
     filter1.prepare(spec);
     filter2.prepare(spec);
-
-    cutoffSmoothed.reset(sampleRate, 0.015);
     gainSmoothed.reset(sampleRate, 0.01);
 
     voiceBuffer.setSize(1, samplesPerBlock, false, true, true);
@@ -31,6 +31,7 @@ void RDZASynthVoice::prepare(double sampleRate, int samplesPerBlock)
 
 void RDZASynthVoice::startNote(int midiNoteNumber, float velocity, juce::SynthesiserSound*, int currentPitchWheelPosition)
 {
+    currentMidiNote = midiNoteNumber;
     currentNoteHz = static_cast<float>(juce::MidiMessage::getMidiNoteInHertz(midiNoteNumber));
     pitchBendSemis = ((currentPitchWheelPosition - 8192) / 8192.0f) * 2.0f;
     noteVelocity = velocity;
@@ -38,21 +39,25 @@ void RDZASynthVoice::startNote(int midiNoteNumber, float velocity, juce::Synthes
     phase2 = 0.25f;
     subPhase = 0.0f;
 
-    juce::ADSR::Parameters ampP {
+    const float startRatio = apvts.getRawParameterValue("SMPL_START")->load();
+    {
+        const juce::SpinLock::ScopedLockType sl(sharedSampleLock);
+        samplePlayPos = startRatio * (double)sharedSampleBuffer.getNumSamples();
+    }
+
+    ampEnv.setParameters({
         apvts.getRawParameterValue("ATTACK")->load(),
         apvts.getRawParameterValue("DECAY")->load(),
         apvts.getRawParameterValue("SUSTAIN")->load(),
         apvts.getRawParameterValue("RELEASE")->load()
-    };
-    ampEnv.setParameters(ampP);
+    });
 
-    juce::ADSR::Parameters filtP {
+    filterEnv.setParameters({
         apvts.getRawParameterValue("F_ATTACK")->load(),
         apvts.getRawParameterValue("F_DECAY")->load(),
         apvts.getRawParameterValue("F_SUSTAIN")->load(),
         apvts.getRawParameterValue("F_RELEASE")->load()
-    };
-    filterEnv.setParameters(filtP);
+    });
 
     filter1.reset();
     filter2.reset();
@@ -98,11 +103,11 @@ static float generateWave(int type, float phase, int engineMode)
     }
 
     if (engineMode == 0)
-        s = std::tanh(s * 1.35f);
+        s = std::tanh(s * 1.45f);
     else if (engineMode == 2)
-        s = std::sin(s * 2.4f);
+        s = std::sin(s * 2.5f);
     else if (engineMode == 3)
-        s = 0.7f * s + 0.3f * std::sin(phase * 3.0f * juce::MathConstants<float>::twoPi);
+        s = 0.68f * s + 0.32f * std::sin(phase * 3.0f * juce::MathConstants<float>::twoPi);
     else if (engineMode == 4)
         s = 0.55f * std::sin(phase * juce::MathConstants<float>::twoPi)
           + 0.30f * std::sin(phase * 2.0f * juce::MathConstants<float>::twoPi)
@@ -130,13 +135,18 @@ void RDZASynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer, int
     const float lfoDepth = apvts.getRawParameterValue("LFO_DEPTH")->load() + (modWheelValue * 0.4f);
     const int bitDepth = static_cast<int>(apvts.getRawParameterValue("BIT_DEPTH")->load());
 
+    const bool samplerOn = apvts.getRawParameterValue("SMPL_ON")->load() > 0.5f;
+    const float smplLenRatio = std::clamp(apvts.getRawParameterValue("SMPL_LENGTH")->load(), 0.05f, 1.0f);
+    const float smplPitchSemis = apvts.getRawParameterValue("SMPL_PITCH")->load();
+    const bool smplLoop = apvts.getRawParameterValue("SMPL_LOOP")->load() > 0.5f;
+
     const float z1 = apvts.getRawParameterValue("ZONE1")->load();
     const float z2 = apvts.getRawParameterValue("ZONE2")->load();
     const float z3 = apvts.getRawParameterValue("ZONE3")->load();
     const float z4 = apvts.getRawParameterValue("ZONE4")->load();
-    const float zoneMix = std::clamp((z1 + z2 + z3 + z4) * 0.45f, 0.0f, 1.5f);
+    const float synthZoneMix = std::clamp((z1 + z2 + z3) * 0.45f, 0.0f, 1.5f);
 
-    const float masterGain = apvts.getRawParameterValue("MASTER_GAIN")->load() * zoneMix;
+    const float masterGain = apvts.getRawParameterValue("MASTER_GAIN")->load();
     gainSmoothed.setTargetValue(masterGain);
 
     auto fType = juce::dsp::StateVariableTPTFilterType::lowpass;
@@ -158,6 +168,7 @@ void RDZASynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer, int
     const float incSub = subFreq / static_cast<float>(currentSampleRate);
     const float incLfo = lfoRate / static_cast<float>(currentSampleRate);
 
+    const double smplSpeed = std::exp2(((double)(currentMidiNote - 60) + (double)smplPitchSemis + (double)pitchMod) / 12.0);
     const float quantLevels = (bitDepth == 12) ? 64.0f : ((bitDepth == 16) ? 512.0f : 32768.0f);
 
     float* tempPtr = voiceBuffer.getWritePointer(0);
@@ -176,7 +187,25 @@ void RDZASynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer, int
         phase2 += inc2; if (phase2 >= 1.0f) phase2 -= 1.0f;
         subPhase += incSub; if (subPhase >= 1.0f) subPhase -= 1.0f;
 
-        float raw = (osc1 * 0.55f + osc2 * 0.45f + sub);
+        float raw = (osc1 * 0.55f + osc2 * 0.45f + sub) * synthZoneMix;
+
+        // Odtwarzanie z 5-sekundowego Samplera (Zone 4)
+        if (samplerOn)
+        {
+            const juce::SpinLock::ScopedTryLockType sl(sharedSampleLock);
+            if (sl.isLocked() && sharedSampleBuffer.getNumSamples() > 1)
+            {
+                int maxIdx = std::max(1, (int)(sharedSampleBuffer.getNumSamples() * smplLenRatio));
+                int idx = (int)samplePlayPos;
+                if (idx < maxIdx)
+                {
+                    raw += sharedSampleBuffer.getSample(0, idx) * z4 * 1.15f;
+                    samplePlayPos += smplSpeed;
+                    if (samplePlayPos >= (double)maxIdx && smplLoop)
+                        samplePlayPos = 0.0;
+                }
+            }
+        }
 
         if (bitDepth < 24)
             raw = std::round(raw * quantLevels) / quantLevels;
@@ -220,16 +249,87 @@ RDZAAudioProcessor::RDZAAudioProcessor()
     : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       apvts(*this, nullptr, "PARAMETERS", createParameterLayout())
 {
+    formatManager.registerBasicFormats();
+    buildDefaultBuiltinSample();
+
     for (int i = 0; i < 16; ++i)
         stepEnabled[(size_t)i].store(i % 2 == 0 || i == 7 || i == 11 || i == 15);
 
     for (int i = 0; i < 12; ++i)
-        synth.addVoice(new RDZASynthVoice(apvts));
+        synth.addVoice(new RDZASynthVoice(apvts, sampleBuffer, sampleLock));
 
     synth.addSound(new RDZASynthSound());
 
     build300Presets();
     loadPresetByIndex(0);
+}
+
+void RDZAAudioProcessor::buildDefaultBuiltinSample()
+{
+    const juce::SpinLock::ScopedLockType sl(sampleLock);
+    const int len = 44100 * 2;
+    sampleBuffer.setSize(1, len);
+    auto* ptr = sampleBuffer.getWritePointer(0);
+
+    for (int i = 0; i < len; ++i)
+    {
+        double t = (double)i / 44100.0;
+        double env = std::exp(-t * 1.8);
+        double chord = std::sin(2.0 * juce::MathConstants<double>::pi * 220.0 * t) * 0.45
+                     + std::sin(2.0 * juce::MathConstants<double>::pi * 261.63 * t) * 0.35
+                     + std::sin(2.0 * juce::MathConstants<double>::pi * 329.63 * t) * 0.30
+                     + std::sin(2.0 * juce::MathConstants<double>::pi * 392.00 * t) * 0.25;
+        double grit = std::sin(t * 9500.0) * 0.04;
+        double s = (chord + grit) * env;
+        ptr[i] = static_cast<float>(std::round(s * 64.0) / 64.0);
+    }
+}
+
+bool RDZAAudioProcessor::loadSampleFromFile(const juce::File& file)
+{
+    std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(file));
+    if (reader == nullptr)
+        return false;
+
+    const int maxSamples = static_cast<int>(std::min<juce::int64>(reader->lengthInSamples, (juce::int64)(reader->sampleRate * 5.0)));
+    if (maxSamples <= 0)
+        return false;
+
+    juce::AudioBuffer<float> tempBuf(1, maxSamples);
+    reader->read(&tempBuf, 0, maxSamples, 0, true, false);
+
+    {
+        const juce::SpinLock::ScopedLockType sl(sampleLock);
+        sampleBuffer = std::move(tempBuf);
+        loadedSampleName = file.getFileNameWithoutExtension().toUpperCase();
+    }
+
+    if (auto* p = apvts.getParameter("SMPL_ON"))
+        p->setValueNotifyingHost(1.0f);
+
+    return true;
+}
+
+void RDZAAudioProcessor::getWaveformPreview(std::vector<float>& minMaxOut, int numPoints) const
+{
+    minMaxOut.assign((size_t)numPoints, 0.0f);
+    const juce::SpinLock::ScopedTryLockType sl(sampleLock);
+    if (!sl.isLocked() || sampleBuffer.getNumSamples() <= 1 || numPoints <= 0)
+        return;
+
+    const int total = sampleBuffer.getNumSamples();
+    const int step = std::max(1, total / numPoints);
+    const auto* ptr = sampleBuffer.getReadPointer(0);
+
+    for (int i = 0; i < numPoints; ++i)
+    {
+        int start = i * step;
+        int end = std::min(total, start + step);
+        float peak = 0.0f;
+        for (int s = start; s < end; ++s)
+            peak = std::max(peak, std::abs(ptr[s]));
+        minMaxOut[(size_t)i] = peak;
+    }
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout RDZAAudioProcessor::createParameterLayout()
@@ -240,6 +340,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout RDZAAudioProcessor::createPa
     p.push_back(std::make_unique<juce::AudioParameterInt>(juce::ParameterID("WAVEFORM", 1), "Waveform", 0, 3, 2));
     p.push_back(std::make_unique<juce::AudioParameterInt>(juce::ParameterID("FILTER_TYPE", 1), "Filter Mode", 0, 4, 0));
     p.push_back(std::make_unique<juce::AudioParameterInt>(juce::ParameterID("BIT_DEPTH", 1), "Bit Depth", 12, 24, 16));
+
+    p.push_back(std::make_unique<juce::AudioParameterBool>(juce::ParameterID("SMPL_ON", 1), "Sampler On", false));
+    p.push_back(std::make_unique<juce::AudioParameterBool>(juce::ParameterID("SMPL_LOOP", 1), "Sampler Loop", false));
+    p.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID("SMPL_START", 1), "Sampler Start", 0.0f, 0.9f, 0.0f));
+    p.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID("SMPL_LENGTH", 1), "Sampler Length", 0.05f, 1.0f, 1.0f));
+    p.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID("SMPL_PITCH", 1), "Sampler Pitch", -24.0f, 24.0f, 0.0f));
 
     p.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID("CUTOFF", 1), "Cutoff", juce::NormalisableRange<float>(25.0f, 20000.0f, 1.0f, 0.25f), 3200.0f));
     p.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID("RESONANCE", 1), "Resonance", juce::NormalisableRange<float>(0.707f, 9.0f, 0.01f), 1.3f));
@@ -268,7 +374,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout RDZAAudioProcessor::createPa
     p.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID("ZONE1", 1), "Zone 1", 0.0f, 1.0f, 0.85f));
     p.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID("ZONE2", 1), "Zone 2", 0.0f, 1.0f, 0.65f));
     p.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID("ZONE3", 1), "Zone 3", 0.0f, 1.0f, 0.45f));
-    p.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID("ZONE4", 1), "Zone 4", 0.0f, 1.0f, 0.50f));
+    p.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID("ZONE4", 1), "Zone 4", 0.0f, 1.0f, 0.70f));
 
     p.push_back(std::make_unique<juce::AudioParameterBool>(juce::ParameterID("ARP_ON", 1), "Arp/Seq On", false));
     p.push_back(std::make_unique<juce::AudioParameterBool>(juce::ParameterID("ARP_HOLD", 1), "Arp Hold", false));
@@ -285,76 +391,95 @@ juce::AudioProcessorValueTreeState::ParameterLayout RDZAAudioProcessor::createPa
 void RDZAAudioProcessor::build300Presets()
 {
     presets.clear();
-    const std::vector<juce::String> cats = {
-        "808 & SUB BASS", "DETROIT LEADS", "BOOM BAP KEYS", "WEST COAST",
-        "DARK PADS", "PLUCKED & BELLS", "BRASS & STABS", "STRINGS EX",
-        "ACID & POLIVOKS", "INDUSTRIAL FX", "12-BIT SAMPLER", "V-PIANO EX",
-        "VTW ORGAN", "N/ZYME WAVETABLE", "VOCODER TONES", "ARPS & SEQUENCES", "DRILL & TRAP"
+
+    struct FolderDef {
+        juce::String folderName;
+        std::vector<juce::String> titles;
+        int engine;
+        int wave;
+        float cutMin, cutMax;
+        float res, drive, sub, detune;
+        float att, dec, sus, rel;
+        float chorus, delay, rev, shim;
+        int bits;
+        bool useSampler;
     };
 
-    const std::vector<juce::String> adjs = {
-        "RUSTY", "TOXIC", "CORRODED", "HEAVY", "DARK", "ANALOG", "DIRTY",
-        "GRITTY", "STEEL", "IRON", "COPPER", "ACID", "DEEP", "RAW", "VINTAGE", "NOCTURNE", "SUB", "OXIDE"
-    };
+    const std::vector<FolderDef> folders = {
+        { "01. TRAP & 808 SUBS",
+          { "METRO SUB 808", "SPINZ 808 HEAVY", "ZAYTOVEN DIST 808", "SOUTHSIDE PUNCH 808", "LEX LUGER BOOM", "RUSTY OXIDE SUB", "PIERRE SLIDE 808", "TM88 THUNDER BASS", "808 MAFIA RUMBLE", "ATLANTA LOW END" },
+          0, 0, 320.0f, 780.0f, 1.35f, 0.58f, 0.90f, 0.08f, 0.002f, 0.85f, 0.25f, 0.42f, 0.05f, 0.0f, 0.08f, 0.0f, 16, false },
 
-    const std::vector<juce::String> nouns = {
-        "808", "BASS", "LEAD", "KEYS", "PAD", "PLUCK", "BELL", "BRASS",
-        "STRING", "CHORD", "ARP", "WAVE", "ORGAN", "PIANO", "VOICE", "DRONE", "STAB"
+        { "02. HIP-HOP & BOOM BAP",
+          { "J DILLA DUSTY KEYS", "PETE ROCK SP1200", "PREMIER CHOP PAD", "MOBB DEEP NOCTURNE", "WU-TANG GRITTY SOUL", "NAS ILLMATIC RHODES", "ALCHEMIST VINYL LOOP", "HAVOC DARK PIANO", "9TH WONDER WARMTH", "MADLIB LO-FI CHORD" },
+          3, 1, 1400.0f, 3400.0f, 1.15f, 0.32f, 0.35f, 0.22f, 0.015f, 0.45f, 0.65f, 0.38f, 0.28f, 0.18f, 0.28f, 0.0f, 12, false },
+
+        { "03. DRILL & DARK BELLS",
+          { "UK DRILL BELL", "POP SMOKE GHOST BELL", "TRAVIS DARK CHIME", "CATHEDRAL RUST BELL", "ICE COLD PLUCK", "HAUNTED MUSIC BOX", "LONDON FOG BELL", "NIGHTMARE CELESTA", "STEEL TUBULAR BELL", "SHADOW PLUCK" },
+          2, 1, 2800.0f, 7500.0f, 1.80f, 0.28f, 0.20f, 0.30f, 0.004f, 0.55f, 0.15f, 0.65f, 0.35f, 0.38f, 0.48f, 0.25f, 16, false },
+
+        { "04. WEST COAST & G-FUNK",
+          { "DR DRE G-FUNK WHISTLE", "SNOOP DOGG WORM LEAD", "COMPTON HIGH SINE", "WARREN G REGULATE", "DEATH ROW GLIDE", "CALI SUNSET LEAD", "NATE DOGG MOOG BASS", "LOWRIDER SAW LEAD", "LONG BEACH SYNTH", "CHRONICLES LEAD" },
+          0, 0, 3600.0f, 9200.0f, 2.40f, 0.30f, 0.25f, 0.18f, 0.025f, 0.30f, 0.85f, 0.28f, 0.32f, 0.28f, 0.22f, 0.0f, 24, false },
+
+        { "05. DETROIT & TRAP LEADS",
+          { "FUTURE TOXIC LEAD", "LIL BABY STREET SAW", "YOUNG THUG ACID", "CARTI RAGE SYNTH", "DETROIT SCAMMER LEAD", "ICEWEAR VEXX SYNTH", "POLIVOKS SCREAMER", "RUSTY SAWTOOTH", "CORRODED SQUARE", "HYPER TRAP LEAD" },
+          0, 2, 4200.0f, 12500.0f, 2.90f, 0.52f, 0.40f, 0.42f, 0.008f, 0.35f, 0.78f, 0.25f, 0.40f, 0.30f, 0.30f, 0.10f, 16, false },
+
+        { "06. V-PIANO & LO-FI KEYS",
+          { "ZAYTOVEN TRAP PIANO", "FANTOM V-PIANO DARK", "RUSTY UPRIGHT PIANO", "TAPE WOBBLE KEYS", "BROKEN HAMMER PIANO", "MIDNIGHT GRAND EX", "DETROIT PIANO STAB", "OLD SCHOOL ELECTRIC", "WARM TINE KEYS", "CHAMBER PIANO" },
+          3, 1, 2200.0f, 5800.0f, 1.10f, 0.22f, 0.20f, 0.16f, 0.005f, 0.60f, 0.45f, 0.45f, 0.25f, 0.20f, 0.35f, 0.0f, 24, false },
+
+        { "07. VTW ORGAN & BRASS",
+          { "808 MAFIA BRASS", "TRAP SYMPHONY HORN", "VTW GOSPEL ORGAN", "DIRTY B3 DRAWBAR", "RICK ROSS ORCHESTRA", "ROTOR LESLIE ORGAN", "HEAVY STAB BRASS", "DARK CHURCH ORGAN", "ROYAL TRAP HORN", "STEEL BRASS SECTION" },
+          4, 2, 2600.0f, 6800.0f, 1.45f, 0.38f, 0.45f, 0.35f, 0.035f, 0.40f, 0.82f, 0.32f, 0.38f, 0.22f, 0.40f, 0.0f, 24, false },
+
+        { "08. DARK PADS & CHOIRS",
+          { "TRAV ASTROWORLD PAD", "DARK CHOIR AMBIENCE", "SHIMMER HEAVEN PAD", "RUSTY INDUSTRIAL DRONE", "POST APOCALYPSE PAD", "HAUNTED VOCAL PAD", "DEEP SPACE STRINGS", "TOXIC MIST PAD", "NOCTURNE SYMPHONY", "ETHEREAL EX PAD" },
+          1, 2, 1200.0f, 3200.0f, 1.25f, 0.18f, 0.30f, 0.55f, 0.45f, 0.90f, 0.88f, 1.10f, 0.55f, 0.35f, 0.65f, 0.45f, 24, false },
+
+        { "09. 12-BIT SAMPLER CHOPS",
+          { "MPC60 SOUL CHOP", "SP1200 GRITTY SAMPLE", "12-BIT PITCHED CHORD", "VINYL DUST SAMPLE", "LO-FI CHOP ENGINE", "AKAI S950 TEXTURE", "RUSTY TAPE SAMPLER", "HYBRID SYNTH + SMPL", "CRUNCHY 12-BIT HIT", "SAMPLER LOOP MODE" },
+          1, 1, 2400.0f, 6500.0f, 1.30f, 0.35f, 0.25f, 0.15f, 0.008f, 0.50f, 0.70f, 0.35f, 0.20f, 0.25f, 0.30f, 0.0f, 12, true },
+
+        { "10. ARPS & SEQUENCES",
+          { "MINILOGUE XD ARP", "TRAP PLUCK ARP", "DARK DRILL SEQUENCE", "ACID 303 RUNNER", "CYBERPUNK STEP ARP", "HYPNOTIC BELL ARP", "FAST 1/16TH BASS", "NOCTURNE ARP EX", "RUSTY PULSE SEQ", "SPACE PLUCK ARP" },
+          2, 3, 3000.0f, 8800.0f, 2.20f, 0.34f, 0.30f, 0.28f, 0.003f, 0.28f, 0.40f, 0.22f, 0.30f, 0.40f, 0.35f, 0.15f, 16, false }
     };
 
     juce::Random rng(8082026);
-    for (int i = 0; i < 300; ++i)
+    for (size_t f = 0; f < folders.size(); ++f)
     {
-        RDZAPreset pr;
-        int catIdx = i % (int)cats.size();
-        pr.category = cats[(size_t)catIdx];
-        pr.name = adjs[(size_t)(i % adjs.size())] + " " + nouns[(size_t)((i / 3) % nouns.size())];
+        const auto& fd = folders[f];
+        for (int i = 0; i < 30; ++i)
+        {
+            RDZAPreset pr;
+            pr.category = fd.folderName;
+            juce::String baseTitle = fd.titles[(size_t)(i % (int)fd.titles.size())];
+            int variant = (i / (int)fd.titles.size()) + 1;
+            pr.name = (variant == 1) ? baseTitle : (baseTitle + " V" + juce::String(variant));
 
-        pr.engineMode = catIdx % 5;
-        pr.waveform = (catIdx == 0) ? 0 : ((catIdx % 3) + 1);
-        pr.filterType = (catIdx == 8) ? 2 : 0;
+            pr.engineMode = fd.engine;
+            pr.waveform = fd.wave;
+            pr.filterType = (f == 4 && i % 4 == 0) ? 2 : 0;
+            pr.cutoff = fd.cutMin + rng.nextFloat() * (fd.cutMax - fd.cutMin);
+            pr.resonance = std::clamp(fd.res + (rng.nextFloat() - 0.5f) * 0.6f, 0.8f, 6.0f);
+            pr.drive = std::clamp(fd.drive + (rng.nextFloat() - 0.5f) * 0.2f, 0.05f, 0.95f);
+            pr.subLevel = fd.sub;
+            pr.detune = fd.detune;
+            pr.attack = fd.att;
+            pr.decay = fd.dec;
+            pr.sustain = fd.sus;
+            pr.release = fd.rel;
+            pr.chorusMix = fd.chorus;
+            pr.delayMix = fd.delay;
+            pr.reverbMix = fd.rev;
+            pr.shimmerMix = fd.shim;
+            pr.bitDepth = fd.bits;
+            pr.samplerOn = fd.useSampler;
 
-        if (catIdx == 0 || catIdx == 16)
-        {
-            pr.cutoff = 420.0f + rng.nextFloat() * 850.0f;
-            pr.resonance = 1.1f + rng.nextFloat() * 1.4f;
-            pr.drive = 0.35f + rng.nextFloat() * 0.45f;
-            pr.subLevel = 0.75f;
-            pr.attack = 0.002f;
-            pr.decay = 0.65f + rng.nextFloat() * 0.8f;
-            pr.sustain = 0.25f;
-            pr.release = 0.35f;
-            pr.bitDepth = 16;
+            presets.push_back(pr);
         }
-        else if (catIdx == 4 || catIdx == 7)
-        {
-            pr.cutoff = 1400.0f + rng.nextFloat() * 3500.0f;
-            pr.resonance = 1.0f + rng.nextFloat() * 1.5f;
-            pr.drive = 0.15f;
-            pr.detune = 0.45f;
-            pr.attack = 0.35f + rng.nextFloat() * 0.65f;
-            pr.decay = 0.8f;
-            pr.sustain = 0.85f;
-            pr.release = 0.95f;
-            pr.chorusMix = 0.45f;
-            pr.reverbMix = 0.55f;
-            pr.shimmerMix = 0.35f;
-        }
-        else
-        {
-            pr.cutoff = 1800.0f + rng.nextFloat() * 9500.0f;
-            pr.resonance = 1.2f + rng.nextFloat() * 3.8f;
-            pr.drive = 0.20f + rng.nextFloat() * 0.40f;
-            pr.detune = 0.10f + rng.nextFloat() * 0.35f;
-            pr.attack = 0.005f + rng.nextFloat() * 0.04f;
-            pr.decay = 0.25f + rng.nextFloat() * 0.45f;
-            pr.sustain = 0.55f;
-            pr.release = 0.25f;
-            pr.delayMix = 0.22f;
-            pr.reverbMix = 0.25f;
-            pr.bitDepth = (catIdx == 10 || catIdx == 2) ? 12 : 24;
-        }
-        presets.push_back(pr);
     }
 }
 
@@ -389,25 +514,11 @@ void RDZAAudioProcessor::loadPresetByIndex(int index)
     setParam("REVERB_MIX", pr.reverbMix);
     setParam("SHIMMER_MIX", pr.shimmerMix);
     setParam("BIT_DEPTH", (float)pr.bitDepth);
+    setParam("SMPL_ON", pr.samplerOn ? 1.0f : 0.0f);
 }
 
 void RDZAAudioProcessor::nextPreset() { loadPresetByIndex(currentPresetIndex + 1); }
 void RDZAAudioProcessor::prevPreset() { loadPresetByIndex(currentPresetIndex - 1); }
-
-void RDZAAudioProcessor::nextCategory()
-{
-    if (presets.empty()) return;
-    const auto currentCat = presets[(size_t)currentPresetIndex].category;
-    for (int offset = 1; offset < (int)presets.size(); ++offset)
-    {
-        int idx = (currentPresetIndex + offset) % (int)presets.size();
-        if (presets[(size_t)idx].category != currentCat)
-        {
-            loadPresetByIndex(idx);
-            return;
-        }
-    }
-}
 
 void RDZAAudioProcessor::randomizeCurrentPatch()
 {
@@ -498,7 +609,6 @@ void RDZAAudioProcessor::processArpeggiator(juce::MidiBuffer& midiMessages, int 
     }
 
     arpPlaying.store(true);
-
     double bpm = 135.0;
     if (auto* ph = getPlayHead())
     {
@@ -608,20 +718,12 @@ void RDZAAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
         reverb.process(ctx);
     }
 
-    float peakL = 0.0f, peakR = 0.0f;
     for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
     {
         auto* ptr = buffer.getWritePointer(ch);
         for (int i = 0; i < buffer.getNumSamples(); ++i)
-        {
             ptr[i] = std::tanh(ptr[i]);
-            float a = std::abs(ptr[i]);
-            if (ch == 0) peakL = std::max(peakL, a);
-            else peakR = std::max(peakR, a);
-        }
     }
-    outputLevelL.store(peakL);
-    outputLevelR.store(peakR);
 }
 
 void RDZAAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
@@ -647,4 +749,5 @@ juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
     return new RDZAAudioProcessor();
 }
+
 
