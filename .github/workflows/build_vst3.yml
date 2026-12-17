@@ -1,4 +1,4 @@
-name: Build Rdza Trap VST3
+name: Build Rdza Synth VST3
 
 on:
   push:
@@ -26,8 +26,8 @@ jobs:
       - name: Build VST3 Release
         run: cmake --build build --config Release --target RDZA_Trap_VST3
 
-      - name: Upload Rdza Trap.vst3 Artifact
+      - name: Upload Rdza Synth.vst3 Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Rdza-Trap-VST3-Windows
-          path: build/RDZA_Trap_artefacts/Release/VST3/Rdza Trap.vst3
+          name: Rdza-Synth-VST3-Windows
+          path: build/RDZA_Trap_artefacts/Release/VST3/Rdza Synth.vst3
