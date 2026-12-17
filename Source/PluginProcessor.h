@@ -1,54 +1,149 @@
-cmake_minimum_required(VERSION 3.22)
-project(RDZA_Trap VERSION 2.0.0 LANGUAGES CXX)
+#pragma once
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_dsp/juce_dsp.h>
+#include <array>
+#include <vector>
 
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
+struct RDZAPreset
+{
+    juce::String category;
+    juce::String name;
+    int engineMode = 0; // 0: ACB, 1: ZEN, 2: N/ZYME, 3: V-PIANO, 4: VTW
+    int waveform = 2;   // 0: Sine, 1: Tri, 2: Saw, 3: Pulse
+    int filterType = 0; // 0: LP24, 1: LP12, 2: BP12, 3: HP12, 4: Notch
+    float cutoff = 3200.0f;
+    float resonance = 1.2f;
+    float drive = 0.25f;
+    float subLevel = 0.35f;
+    float detune = 0.15f;
+    float attack = 0.005f;
+    float decay = 0.25f;
+    float sustain = 0.75f;
+    float release = 0.30f;
+    float lfoRate = 2.0f;
+    float lfoDepth = 0.0f;
+    float chorusMix = 0.15f;
+    float delayMix = 0.10f;
+    float reverbMix = 0.15f;
+    float shimmerMix = 0.0f;
+    int bitDepth = 16;
+};
 
-add_subdirectory(JUCE)
+struct RDZASynthSound : public juce::SynthesiserSound
+{
+    bool appliesToNote(int) override { return true; }
+    bool appliesToChannel(int) override { return true; }
+};
 
-juce_add_plugin(RDZA_Trap
-    COMPANY_NAME "RDZA Audio"
-    IS_SYNTH TRUE
-    NEEDS_MIDI_INPUT TRUE
-    NEEDS_MIDI_OUTPUT FALSE
-    IS_MIDI_EFFECT FALSE
-    EDITOR_WANTS_KEYBOARD_FOCUS TRUE
-    COPY_PLUGIN_AFTER_BUILD FALSE
-    PLUGIN_MANUFACTURER_CODE Rdza
-    PLUGIN_CODE Rdzs
-    FORMATS VST3 Standalone
-    PRODUCT_NAME "Rdza Synth"
-)
+class RDZASynthVoice : public juce::SynthesiserVoice
+{
+public:
+    RDZASynthVoice(juce::AudioProcessorValueTreeState& state);
 
-juce_add_binary_data(RDZA_Assets
-    SOURCES
-        background_v2.png
-)
+    bool canPlaySound(juce::SynthesiserSound* sound) override;
+    void prepare(double sampleRate, int samplesPerBlock);
 
-if(MSVC)
-    target_compile_options(RDZA_Trap PRIVATE /W4 /fp:precise)
-endif()
+    void startNote(int midiNoteNumber, float velocity, juce::SynthesiserSound*, int currentPitchWheelPosition) override;
+    void stopNote(float velocity, bool allowTailOff) override;
+    void pitchWheelMoved(int newPitchWheelValue) override;
+    void controllerMoved(int controllerNumber, int newControllerValue) override;
 
-target_sources(RDZA_Trap
-    PRIVATE
-        Source/PluginProcessor.cpp
-        Source/PluginEditor.cpp
-)
+    void renderNextBlock(juce::AudioBuffer<float>& outputBuffer, int startSample, int numSamples) override;
 
-target_compile_definitions(RDZA_Trap
-    PUBLIC
-        JUCE_WEB_BROWSER=0
-        JUCE_USE_CURL=0
-        JUCE_VST3_CAN_REPLACE_VST2=0
-        JUCE_DISPLAY_SPLASH_SCREEN=0
-)
+private:
+    juce::AudioProcessorValueTreeState& apvts;
 
-target_link_libraries(RDZA_Trap
-    PRIVATE
-        RDZA_Assets
-        juce::juce_audio_utils
-        juce::juce_dsp
-    PUBLIC
-        juce::juce_recommended_config_flags
-        juce::juce_recommended_warning_flags
-)
+    double currentSampleRate = 44100.0;
+    float currentNoteHz = 440.0f;
+    float pitchBendSemis = 0.0f;
+    float modWheelValue = 0.0f;
+
+    float phase1 = 0.0f;
+    float phase2 = 0.0f;
+    float subPhase = 0.0f;
+    float lfoPhase = 0.0f;
+    float noteVelocity = 0.0f;
+
+    juce::ADSR ampEnv;
+    juce::ADSR filterEnv;
+
+    juce::dsp::StateVariableTPTFilter<float> filter1;
+    juce::dsp::StateVariableTPTFilter<float> filter2;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> cutoffSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> gainSmoothed;
+
+    juce::AudioBuffer<float> voiceBuffer;
+};
+
+class RDZAAudioProcessor : public juce::AudioProcessor
+{
+public:
+    RDZAAudioProcessor();
+    ~RDZAAudioProcessor() override = default;
+
+    void prepareToPlay(double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override;
+    bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
+    void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return "Rdza Synth"; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.8; }
+
+    int getNumPrograms() override;
+    int getCurrentProgram() override;
+    void setCurrentProgram(int index) override;
+    const juce::String getProgramName(int index) override;
+    void changeProgramName(int, const juce::String&) override {}
+
+    void getStateInformation(juce::MemoryBlock& destData) override;
+    void setStateInformation(const void* data, int sizeInBytes) override;
+
+    void loadPresetByIndex(int index);
+    void nextPreset();
+    void prevPreset();
+    void nextCategory();
+    void randomizeCurrentPatch();
+
+    int getCurrentPresetIndex() const { return currentPresetIndex; }
+    const RDZAPreset& getCurrentPreset() const { return presets[(size_t)currentPresetIndex]; }
+    const std::vector<RDZAPreset>& getAllPresets() const { return presets; }
+
+    // 16-krokowy sekwencer / arpeggiator (widoczny dla UI)
+    std::array<std::atomic<bool>, 16> stepEnabled;
+    std::atomic<int> currentArpStep { 0 };
+    std::atomic<bool> arpPlaying { false };
+    std::atomic<float> outputLevelL { 0.0f };
+    std::atomic<float> outputLevelR { 0.0f };
+
+    juce::MidiKeyboardState keyboardState;
+    juce::AudioProcessorValueTreeState apvts;
+
+private:
+    static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+    void build300Presets();
+    void processArpeggiator(juce::MidiBuffer& midiMessages, int numSamples);
+
+    juce::Synthesiser synth;
+    std::vector<RDZAPreset> presets;
+    int currentPresetIndex = 0;
+
+    // Stan wewnętrzny arpeggiatora / sekwencera
+    double sampleRateHz = 44100.0;
+    double stepSampleCounter = 0.0;
+    int lastPlayedArpNote = -1;
+    std::vector<int> heldNotes;
+
+    // Efekty globalne (Chorus, Delay, Reverb/Shimmer)
+    juce::dsp::Chorus<float> chorus;
+    juce::dsp::Reverb reverb;
+    juce::AudioBuffer<float> delayBuffer;
+    int delayWritePos = 0;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(RDZAAudioProcessor)
+};
