@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(RDZA_Trap VERSION 1.0.0 LANGUAGES CXX)
+project(RDZA_Trap VERSION 2.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -15,14 +15,14 @@ juce_add_plugin(RDZA_Trap
     EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     COPY_PLUGIN_AFTER_BUILD FALSE
     PLUGIN_MANUFACTURER_CODE Rdza
-    PLUGIN_CODE Rdzt
+    PLUGIN_CODE Rdzs
     FORMATS VST3 Standalone
-    PRODUCT_NAME "Rdza Trap"
+    PRODUCT_NAME "Rdza Synth"
 )
 
 juce_add_binary_data(RDZA_Assets
     SOURCES
-        background.png.png
+        background_v2.png
 )
 
 if(MSVC)
