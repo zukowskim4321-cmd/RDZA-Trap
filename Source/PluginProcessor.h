@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_dsp/juce_dsp.h>
 #include <array>
 #include <vector>
@@ -27,6 +28,7 @@ struct RDZAPreset
     float reverbMix = 0.15f;
     float shimmerMix = 0.0f;
     int bitDepth = 16;
+    bool samplerOn = false;
 };
 
 struct RDZASynthSound : public juce::SynthesiserSound
@@ -38,7 +40,9 @@ struct RDZASynthSound : public juce::SynthesiserSound
 class RDZASynthVoice : public juce::SynthesiserVoice
 {
 public:
-    RDZASynthVoice(juce::AudioProcessorValueTreeState& state);
+    RDZASynthVoice(juce::AudioProcessorValueTreeState& state,
+                   const juce::AudioBuffer<float>& sampleBuf,
+                   const juce::SpinLock& sampleLock);
 
     bool canPlaySound(juce::SynthesiserSound* sound) override;
     void prepare(double sampleRate, int samplesPerBlock);
@@ -52,9 +56,12 @@ public:
 
 private:
     juce::AudioProcessorValueTreeState& apvts;
+    const juce::AudioBuffer<float>& sharedSampleBuffer;
+    const juce::SpinLock& sharedSampleLock;
 
     double currentSampleRate = 44100.0;
     float currentNoteHz = 440.0f;
+    int currentMidiNote = 60;
     float pitchBendSemis = 0.0f;
     float modWheelValue = 0.0f;
 
@@ -62,6 +69,7 @@ private:
     float phase2 = 0.0f;
     float subPhase = 0.0f;
     float lfoPhase = 0.0f;
+    double samplePlayPos = 0.0;
     float noteVelocity = 0.0f;
 
     juce::ADSR ampEnv;
@@ -69,7 +77,6 @@ private:
 
     juce::dsp::StateVariableTPTFilter<float> filter1;
     juce::dsp::StateVariableTPTFilter<float> filter2;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> cutoffSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> gainSmoothed;
 
     juce::AudioBuffer<float> voiceBuffer;
@@ -107,19 +114,19 @@ public:
     void loadPresetByIndex(int index);
     void nextPreset();
     void prevPreset();
-    void nextCategory();
     void randomizeCurrentPatch();
+
+    bool loadSampleFromFile(const juce::File& file);
+    void getWaveformPreview(std::vector<float>& minMaxOut, int numPoints) const;
+    juce::String getLoadedSampleName() const { return loadedSampleName; }
 
     int getCurrentPresetIndex() const { return currentPresetIndex; }
     const RDZAPreset& getCurrentPreset() const { return presets[(size_t)currentPresetIndex]; }
     const std::vector<RDZAPreset>& getAllPresets() const { return presets; }
 
-    // 16-krokowy sekwencer / arpeggiator (widoczny dla UI)
     std::array<std::atomic<bool>, 16> stepEnabled;
     std::atomic<int> currentArpStep { 0 };
     std::atomic<bool> arpPlaying { false };
-    std::atomic<float> outputLevelL { 0.0f };
-    std::atomic<float> outputLevelR { 0.0f };
 
     juce::MidiKeyboardState keyboardState;
     juce::AudioProcessorValueTreeState apvts;
@@ -127,19 +134,23 @@ public:
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void build300Presets();
+    void buildDefaultBuiltinSample();
     void processArpeggiator(juce::MidiBuffer& midiMessages, int numSamples);
 
     juce::Synthesiser synth;
     std::vector<RDZAPreset> presets;
     int currentPresetIndex = 0;
 
-    // Stan wewnętrzny arpeggiatora / sekwencera
+    juce::AudioFormatManager formatManager;
+    juce::AudioBuffer<float> sampleBuffer;
+    juce::SpinLock sampleLock;
+    juce::String loadedSampleName { "BUILTIN: RUSTY CHOP 12-BIT" };
+
     double sampleRateHz = 44100.0;
     double stepSampleCounter = 0.0;
     int lastPlayedArpNote = -1;
     std::vector<int> heldNotes;
 
-    // Efekty globalne (Chorus, Delay, Reverb/Shimmer)
     juce::dsp::Chorus<float> chorus;
     juce::dsp::Reverb reverb;
     juce::AudioBuffer<float> delayBuffer;
