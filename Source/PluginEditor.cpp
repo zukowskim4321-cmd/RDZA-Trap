@@ -19,8 +19,21 @@ RDZAAudioProcessorEditor::RDZAAudioProcessorEditor(RDZAAudioProcessor& p)
 
     prevPresetBtn.onClick = [this]() { audioProcessor.prevPreset(); repaint(); };
     nextPresetBtn.onClick = [this]() { audioProcessor.nextPreset(); repaint(); };
-    categoryBtn.onClick = [this]() { audioProcessor.nextCategory(); repaint(); };
+    categoryBtn.onClick = [this]() { openFolderMenu(); };
     randomBtn.onClick = [this]() { audioProcessor.randomizeCurrentPatch(); repaint(); };
+
+    // 5S Sampler przyciski ON / LOOP
+    samplerOnBtn.setClickingTogglesState(true);
+    samplerLoopBtn.setClickingTogglesState(true);
+    samplerOnBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff1c201b));
+    samplerOnBtn.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xff4caf50));
+    samplerLoopBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff1c201b));
+    samplerLoopBtn.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xff4caf50));
+    addAndMakeVisible(samplerOnBtn);
+    addAndMakeVisible(samplerLoopBtn);
+
+    smplOnAtt = std::make_unique<ButtonAtt>(audioProcessor.apvts, "SMPL_ON", samplerOnBtn);
+    smplLoopAtt = std::make_unique<ButtonAtt>(audioProcessor.apvts, "SMPL_LOOP", samplerLoopBtn);
 
     // 16 przycisków krokowych Arpeggiatora / Sekwencera
     for (int i = 0; i < 16; ++i)
@@ -68,6 +81,11 @@ RDZAAudioProcessorEditor::RDZAAudioProcessorEditor(RDZAAudioProcessor& p)
         sliderAttachments.push_back(std::make_unique<SliderAtt>(audioProcessor.apvts, paramId, s));
     };
 
+    // Wszystkie gałki (Syntezator + Sampler + Efekty + Arp + Master)
+    addKnob(smplStartKnob, "SMPL_START");
+    addKnob(smplLengthKnob, "SMPL_LENGTH");
+    addKnob(smplPitchKnob, "SMPL_PITCH");
+
     addKnob(cutoffKnob, "CUTOFF");
     addKnob(resKnob, "RESONANCE");
     addKnob(driveKnob, "DRIVE");
@@ -83,10 +101,22 @@ RDZAAudioProcessorEditor::RDZAAudioProcessorEditor(RDZAAudioProcessor& p)
     addKnob(arpSwingKnob, "ARP_SWING");
     addKnob(masterKnob, "MASTER_GAIN");
 
+    // Wszystkie 14 suwaków pionowych (4 Strefy + Amp ADSR + Filter ADSR + Pitch/Mod)
     addFader(zone1Slider, "ZONE1");
     addFader(zone2Slider, "ZONE2");
     addFader(zone3Slider, "ZONE3");
     addFader(zone4Slider, "ZONE4");
+
+    addFader(ampAttackSlider, "ATTACK");
+    addFader(ampDecaySlider, "DECAY");
+    addFader(ampSustainSlider, "SUSTAIN");
+    addFader(ampReleaseSlider, "RELEASE");
+
+    addFader(filtAttackSlider, "F_ATTACK");
+    addFader(filtDecaySlider, "F_DECAY");
+    addFader(filtSustainSlider, "F_SUSTAIN");
+    addFader(filtReleaseSlider, "F_RELEASE");
+
     addFader(pitchWheelSlider, "PITCH_WHEEL");
     addFader(modWheelSlider, "MOD_WHEEL");
 
@@ -97,7 +127,7 @@ RDZAAudioProcessorEditor::RDZAAudioProcessorEditor(RDZAAudioProcessor& p)
 
     addAndMakeVisible(keyboardComponent);
 
-    setSize(1360, 765);
+    setSize(1000, 563);
     startTimerHz(30);
 }
 
@@ -115,110 +145,3 @@ void RDZAAudioProcessorEditor::timerCallback()
 {
     repaint();
 }
-
-void RDZAAudioProcessorEditor::paint(juce::Graphics& g)
-{
-    if (backgroundImage.isValid())
-        g.drawImage(backgroundImage, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
-    else
-        g.fillAll(juce::Colour(0xff141614));
-
-    // Wyświetlacz OLED Presetu i Kategorii
-    const auto& pr = audioProcessor.getCurrentPreset();
-    const int idx = audioProcessor.getCurrentPresetIndex() + 1;
-
-    g.setColour(juce::Colour(0xff0b190b));
-    g.fillRoundedRectangle(76.0f, 52.0f, 224.0f, 44.0f, 3.0f);
-
-    g.setColour(juce::Colour(0xff76ff03));
-    g.setFont(juce::Font(15.0f, juce::Font::bold));
-    juce::String numStr = juce::String(idx).paddedLeft('0', 3);
-    g.drawText(numStr + ": " + pr.name, 82, 54, 212, 22, juce::Justification::centredLeft);
-
-    g.setColour(juce::Colour(0xffa5d6a7));
-    g.setFont(juce::Font(11.0f, juce::Font::bold));
-    g.drawText(pr.category, 82, 74, 212, 18, juce::Justification::centredLeft);
-
-    // 16 świecących diod LED nad przyciskami krokowymi Arpeggiatora / Sekwencera
-    int activeStep = audioProcessor.currentArpStep.load();
-    bool isPlaying = audioProcessor.arpPlaying.load();
-
-    for (int i = 0; i < 16; ++i)
-    {
-        float ledX = 338.0f + i * 47.2f;
-        float ledY = 553.0f;
-        bool stepOn = audioProcessor.stepEnabled[(size_t)i].load();
-        bool isCurrent = isPlaying && (activeStep == i);
-
-        if (isCurrent)
-        {
-            g.setColour(juce::Colour(0xff76ff03).withAlpha(0.45f));
-            g.fillEllipse(ledX - 4.0f, ledY - 4.0f, 16.0f, 16.0f);
-            g.setColour(juce::Colour(0xffccff90));
-        }
-        else if (stepOn)
-        {
-            g.setColour(juce::Colour(0xff4caf50));
-        }
-        else
-        {
-            g.setColour(juce::Colour(0xff1c221c));
-        }
-
-        g.fillEllipse(ledX, ledY, 8.0f, 8.0f);
-    }
-}
-
-void RDZAAudioProcessorEditor::resized()
-{
-    // Przyciski przy ekranie presetów
-    prevPresetBtn.setBounds(42, 54, 30, 40);
-    nextPresetBtn.setBounds(304, 54, 30, 40);
-    categoryBtn.setBounds(376, 48, 92, 24);
-    randomBtn.setBounds(376, 78, 92, 22);
-
-    // Master Volume
-    masterKnob.setBounds(1136, 56, 56, 56);
-
-    // 4-Zone Mixer (suwaki stref)
-    zone1Slider.setBounds(48, 252, 24, 102);
-    zone2Slider.setBounds(116, 252, 24, 102);
-    zone3Slider.setBounds(184, 252, 24, 102);
-    zone4Slider.setBounds(252, 252, 24, 102);
-
-    // Sound Engines & Osc
-    detuneKnob.setBounds(474, 260, 40, 40);
-    subKnob.setBounds(610, 314, 42, 42);
-
-    // Dual Filter (VCF)
-    cutoffKnob.setBounds(1042, 212, 44, 44);
-    resKnob.setBounds(1124, 212, 44, 44);
-    driveKnob.setBounds(1204, 212, 44, 44);
-
-    // LFO
-    lfoRateKnob.setBounds(458, 424, 38, 38);
-    lfoDepthKnob.setBounds(514, 424, 38, 38);
-
-    // FX Rack
-    chorusKnob.setBounds(874, 448, 36, 36);
-    delayKnob.setBounds(970, 448, 36, 36);
-    reverbKnob.setBounds(1098, 448, 36, 36);
-    shimmerKnob.setBounds(1148, 448, 36, 36);
-
-    // 16 przycisków krokowych Arpeggiatora / Sekwencera
-    for (int i = 0; i < 16; ++i)
-    {
-        stepButtons[(size_t)i].setBounds(328 + i * 47, 568, 30, 26);
-    }
-
-    arpToggleBtn.setBounds(1092, 566, 48, 28);
-    holdToggleBtn.setBounds(1146, 566, 48, 28);
-    arpGateKnob.setBounds(1210, 564, 34, 34);
-    arpSwingKnob.setBounds(1254, 564, 34, 34);
-
-    // Kółka Pitch & Mod oraz uginająca się 4-oktawowa klawiatura
-    pitchWheelSlider.setBounds(48, 622, 26, 96);
-    modWheelSlider.setBounds(92, 622, 26, 96);
-    keyboardComponent.setBounds(168, 616, 1148, 128);
-}
-
