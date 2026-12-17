@@ -7,9 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(FetchContent)
 FetchContent_Declare(
     JUCE
-    GIT_REPOSITORY https://github.com
-    GIT_TAG 8.0.4
-    GIT_SHALLOW TRUE
+    URL https://github.com
 )
 FetchContent_MakeAvailable(JUCE)
 
