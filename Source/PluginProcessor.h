@@ -9,7 +9,7 @@ struct RDZAPreset
 {
     juce::String category;
     juce::String name;
-    int engineMode = 0; // 0: ACB, 1: ZEN, 2: N/ZYME, 3: V-PIANO, 4: VTW
+    int engineMode = 0; // 0: 808 Pitch, 1: FM Bell, 2: V-Piano, 3: G-Funk Glide, 4: SuperUnison, 5: VTW Organ, 6: Choir Formant, 7: SP1200 12-Bit
     int waveform = 2;   // 0: Sine, 1: Tri, 2: Saw, 3: Pulse
     int filterType = 0; // 0: LP24, 1: LP12, 2: BP12, 3: HP12, 4: Notch
     float cutoff = 3200.0f;
@@ -61,6 +61,7 @@ private:
 
     double currentSampleRate = 44100.0;
     float currentNoteHz = 440.0f;
+    float glideCurrentHz = 440.0f;
     int currentMidiNote = 60;
     float pitchBendSemis = 0.0f;
     float modWheelValue = 0.0f;
@@ -68,7 +69,14 @@ private:
     float phase1 = 0.0f;
     float phase2 = 0.0f;
     float subPhase = 0.0f;
-    float lfoPhase = 0.0f;
+    float lfo1Phase = 0.0f;
+    float lfo2Phase = 0.0f;
+    float pitchEnvTime = 0.0f;
+    std::array<float, 7> unisonPhases {};
+
+    float sampleHoldVal = 0.0f;
+    int sampleHoldCounter = 0;
+
     double samplePlayPos = 0.0;
     float noteVelocity = 0.0f;
 
