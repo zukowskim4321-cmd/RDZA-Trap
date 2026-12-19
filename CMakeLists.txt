@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(RDZA_Trap VERSION 2.0.0 LANGUAGES CXX)
+project(RDZA_Trap VERSION 3.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,7 +12,7 @@ juce_add_plugin(RDZA_Trap
     NEEDS_MIDI_INPUT TRUE
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
-    EDITOR_WANTS_KEYBOARD_FOCUS TRUE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     COPY_PLUGIN_AFTER_BUILD FALSE
     PLUGIN_MANUFACTURER_CODE Rdza
     PLUGIN_CODE Rdzs
@@ -52,3 +52,4 @@ target_link_libraries(RDZA_Trap
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags
 )
+
